@@ -1,0 +1,147 @@
+// Package lumen is the public entry point of the compositor. The desktop
+// module (gone-desktop) depends on this package; all compositor internals
+// (protocol, rendering, input) stay behind it.
+package lumen
+
+import (
+	"sync"
+
+	"lumen/core"
+	"lumen/input"
+	"lumen/render"
+	"lumen/wayland"
+)
+
+// Options configures a compositor instance.
+type Options struct {
+	// PreferGPU selects the DRM/KMS backend when available. If it fails,
+	// the compositor automatically falls back to fbdev, then to an
+	// in-memory framebuffer.
+	PreferGPU bool
+	// Socket overrides the Wayland socket name. Empty means wayland-0.
+	Socket string
+	// Headless skips input device grabbing (useful for tests).
+	Headless bool
+}
+
+// eventHub fans a single input stream out to multiple subscribers. The
+// compositor routes events to clients; the desktop shell and session need
+// the same events without stealing them from the compositor.
+type eventHub struct {
+	in   <-chan core.Event
+	mu   sync.Mutex
+	subs []chan core.Event
+	done chan struct{}
+	once sync.Once
+}
+
+func newEventHub(in <-chan core.Event) *eventHub {
+	return &eventHub{in: in, done: make(chan struct{})}
+}
+
+func (h *eventHub) run() {
+	for {
+		select {
+		case e, ok := <-h.in:
+			if !ok {
+				h.closeSubs()
+				return
+			}
+			h.mu.Lock()
+			for _, ch := range h.subs {
+				select {
+				case ch <- e:
+				default: // slow subscriber: drop rather than stall input
+				}
+			}
+			h.mu.Unlock()
+		case <-h.done:
+			h.closeSubs()
+			return
+		}
+	}
+}
+
+func (h *eventHub) closeSubs() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, ch := range h.subs {
+		close(ch)
+	}
+	h.subs = nil
+}
+
+// subscribe registers a new buffered subscriber. Subscribers created after
+// the hub has stopped are closed immediately.
+func (h *eventHub) subscribe() <-chan core.Event {
+	ch := make(chan core.Event, 256)
+	h.mu.Lock()
+	select {
+	case <-h.done:
+		close(ch)
+	default:
+		h.subs = append(h.subs, ch)
+	}
+	h.mu.Unlock()
+	return ch
+}
+
+func (h *eventHub) stop() {
+	h.once.Do(func() { close(h.done) })
+}
+
+// Compositor owns the renderer, input devices and Wayland server.
+type Compositor struct {
+	renderer core.Renderer
+	input    *input.Manager
+	server   *wayland.Server
+	hub      *eventHub
+}
+
+// New creates a compositor. It does not start serving until Start is called.
+func New(opts Options) (*Compositor, error) {
+	r, err := render.New(opts.PreferGPU)
+	if err != nil {
+		return nil, err
+	}
+	im, err := input.New()
+	if err != nil {
+		r.Close()
+		return nil, err
+	}
+	hub := newEventHub(im.Events())
+	go hub.run()
+
+	srv, err := wayland.New(r, hub.subscribe(), opts.Socket)
+	if err != nil {
+		hub.stop()
+		im.Close()
+		r.Close()
+		return nil, err
+	}
+	return &Compositor{renderer: r, input: im, server: srv, hub: hub}, nil
+}
+
+// Core returns the compositor interface the desktop shell draws against.
+func (c *Compositor) Core() core.Compositor { return c.server.Compositor() }
+
+// Server exposes the Wayland server for shell-layer wiring.
+func (c *Compositor) Server() *wayland.Server { return c.server }
+
+// Events returns a new subscriber to the merged input event stream. Each
+// call yields an independent channel; closing the compositor closes it.
+func (c *Compositor) Events() <-chan core.Event { return c.hub.subscribe() }
+
+// Renderer returns the active renderer.
+func (c *Compositor) Renderer() core.Renderer { return c.renderer }
+
+// Start runs the compositor event loop. It blocks until Close is called.
+func (c *Compositor) Start() error { return c.server.Start() }
+
+// Close releases all resources.
+func (c *Compositor) Close() error {
+	c.server.Close()
+	c.hub.stop()
+	c.input.Close()
+	return c.renderer.Close()
+}
