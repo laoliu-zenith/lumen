@@ -6,106 +6,215 @@ import (
 	"lumen/core"
 )
 
+func maskInk(m *glyphMask) int {
+	if m == nil {
+		return 0
+	}
+	n := 0
+	for _, a := range m.alpha {
+		if a > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// TestFontCoverage verifies that the embedded cmap covers every printable
+// ASCII rune (and that the space advances without painting anything).
 func TestFontCoverage(t *testing.T) {
 	count := 0
-	for ch := byte(0x20); ch <= 0x7E; ch++ {
+	for r := rune(0x20); r <= 0x7e; r++ {
 		count++
-		lit := false
-		for _, row := range fontBits[ch] {
-			if row != 0 {
-				lit = true
-				break
-			}
-		}
-		if ch == ' ' {
-			if lit {
-				t.Error("space glyph should be blank")
+		if vectorFont != nil {
+			if vectorFont.glyphIndex(r) == 0 {
+				t.Errorf("rune %q missing from cmap", r)
 			}
 			continue
 		}
-		if !lit {
-			t.Errorf("glyph %q has no lit pixels", ch)
+		// If the embedded font failed to parse, the bitmap font must cover it.
+		if fontBits[byte(r)] == fontBits['?'] && r != '?' {
+			t.Errorf("rune %q missing from bitmap fallback", r)
 		}
 	}
 	if count != 95 {
 		t.Fatalf("covered %d glyphs, want 95", count)
 	}
-	// Anything outside the printable ASCII range falls back to '?'.
-	if fontBits[0x7F] != fontBits['?'] {
-		t.Error("unexpected fallback glyph")
+	if got := maskInk(glyphMaskFor(' ', 12)); got != 0 {
+		t.Errorf("space has %d ink pixels, want 0", got)
+	}
+	if vectorFont != nil && vectorFont.glyphIndex(0x7f) != 0 {
+		t.Error("unexpected DEL coverage")
 	}
 }
 
-func TestDrawTextBasic(t *testing.T) {
-	buf := core.NewBuffer(8, 8, core.FormatARGB8888)
-	DrawText(buf, 0, 0, "A", core.White, 1)
-	// 'A' row 0 is ".###." and row 3 is "#####".
-	if got := buf.Pixel(1, 0); got != core.White {
-		t.Errorf("(1,0) = %v, want white", got)
-	}
-	if got := buf.Pixel(0, 0); got != core.Transparent {
-		t.Errorf("(0,0) = %v, want transparent", got)
-	}
-	if got := buf.Pixel(0, 3); got != core.White {
-		t.Errorf("(0,3) = %v, want white", got)
-	}
-	if got := buf.Pixel(4, 0); got != core.Transparent {
-		t.Errorf("(4,0) = %v, want transparent", got)
-	}
-}
-
-func TestDrawTextScale(t *testing.T) {
-	buf := core.NewBuffer(16, 16, core.FormatARGB8888)
-	DrawText(buf, 0, 0, "1", core.White, 2)
-	// '1' row 0 is "..#..", so font pixel (2,0) becomes a 2x2 block at (4,0).
-	for _, p := range []core.Point{
-		{X: 4, Y: 0}, {X: 5, Y: 0}, {X: 4, Y: 1}, {X: 5, Y: 1},
-	} {
-		if got := buf.Pixel(p.X, p.Y); got != core.White {
-			t.Errorf("%v = %v, want white", p, got)
+// TestDrawTextGlyph checks that outlines actually rasterize, including a
+// Latin-1 composite glyph and a symbol outside ASCII.
+func TestDrawTextGlyph(t *testing.T) {
+	for _, r := range []rune{'A', 'g', 'é', '✓'} {
+		buf := core.NewBuffer(64, 48, core.FormatARGB8888)
+		DrawText(buf, 2, 2, string(r), core.White, 2)
+		ink := 0
+		for y := 0; y < buf.Height; y++ {
+			for x := 0; x < buf.Width; x++ {
+				if buf.Pixel(x, y).A > 0 {
+					ink++
+				}
+			}
 		}
-	}
-	if got := buf.Pixel(0, 0); got != core.Transparent {
-		t.Errorf("(0,0) = %v, want transparent", got)
-	}
-
-	buf.Clear(core.Transparent)
-	DrawText(buf, 0, 0, "A", core.White, 0) // scale <= 0 behaves as 1
-	if got := buf.Pixel(1, 0); got != core.White {
-		t.Errorf("scale 0: (1,0) = %v, want white", got)
-	}
-}
-
-func TestDrawTextAdvance(t *testing.T) {
-	buf := core.NewBuffer(16, 8, core.FormatARGB8888)
-	DrawText(buf, 0, 0, "AB", core.White, 1)
-	// 'B' row 3 is "####.", drawn eight pixels to the right of 'A'.
-	if got := buf.Pixel(8, 3); got != core.White {
-		t.Errorf("(8,3) = %v, want white", got)
-	}
-	if got := buf.Pixel(7, 3); got.A != 0 {
-		t.Errorf("gap between glyphs at (7,3) = %v, want transparent", got)
+		if ink == 0 {
+			t.Errorf("glyph %q rendered nothing", r)
+		}
 	}
 }
 
 func TestDrawTextAlphaBlends(t *testing.T) {
-	buf := core.NewBuffer(8, 8, core.FormatARGB8888)
+	buf := core.NewBuffer(64, 48, core.FormatARGB8888)
 	buf.Clear(core.White)
 	src := core.RGBA(255, 0, 0, 128)
-	DrawText(buf, 0, 0, "A", src, 1)
+	DrawText(buf, 2, 2, "H", src, 2)
 	want := core.Blend(core.White, src)
-	if got := buf.Pixel(1, 0); got != want {
-		t.Errorf("(1,0) = %v, want %v", got, want)
+	found := false
+	for y := 0; y < buf.Height; y++ {
+		for x := 0; x < buf.Width; x++ {
+			if buf.Pixel(x, y) == want {
+				found = true
+			}
+		}
+	}
+	if !found {
+		t.Error("no fully covered pixel with the expected source-over blend")
+	}
+	// Partially covered pixels must be a mix, not the raw source color.
+	for y := 0; y < buf.Height; y++ {
+		for x := 0; x < buf.Width; x++ {
+			if buf.Pixel(x, y) == core.White {
+				continue
+			}
+			if got := buf.Pixel(x, y); got != want && got.A != 255 {
+				t.Fatalf("(%d,%d) = %v: expected an opaque blend over white", x, y, got)
+			}
+		}
 	}
 }
 
 func TestDrawTextOutOfBounds(t *testing.T) {
 	DrawText(nil, 0, 0, "A", core.White, 1)
-	buf := core.NewBuffer(4, 4, core.FormatXRGB8888)
+	buf := core.NewBuffer(4, 4, core.FormatARGB8888)
 	DrawText(buf, -3, -3, "AB", core.White, 2)
 	DrawText(buf, 3, 3, "AB", core.White, 2)
-	// XRGB8888 text must still be opaque.
-	if got := buf.Pixel(buf.Width-1, buf.Height-1); got.A != 255 {
-		t.Errorf("XRGB8888 alpha = %d, want 255", got.A)
+	DrawText(buf, 0, 0, "AB", core.White, -5) // scale <= 0 behaves as 1
+	// A 1x1 destination and a far-off origin must not panic either.
+	DrawText(core.NewBuffer(1, 1, core.FormatARGB8888), 100, 100, "wide", core.White, 4)
+}
+
+func TestDrawTextXRGB8888Alpha(t *testing.T) {
+	bg := core.RGB(10, 20, 30)
+	buf := core.NewBuffer(64, 48, core.FormatXRGB8888)
+	buf.Clear(bg)
+	DrawText(buf, 2, 2, "AB", core.RGBA(255, 0, 0, 128), 2)
+	changed := 0
+	for y := 0; y < buf.Height; y++ {
+		for x := 0; x < buf.Width; x++ {
+			c := buf.Pixel(x, y)
+			if c.A != 255 {
+				t.Fatalf("(%d,%d) alpha = %d, want 255", x, y, c.A)
+			}
+			if c != bg {
+				changed++
+			}
+		}
+	}
+	if changed == 0 {
+		t.Error("XRGB8888 text did not change any pixels")
+	}
+}
+
+func TestDrawTextScale(t *testing.T) {
+	small := glyphMaskFor('m', 12)
+	large := glyphMaskFor('m', 36)
+	if small.width <= 0 || large.width <= 2*small.width {
+		t.Errorf("scale 3 did not enlarge glyph: %d -> %d", small.width, large.width)
+	}
+	if small.height <= 0 || large.height <= 2*small.height {
+		t.Errorf("scale 3 did not enlarge glyph height: %d -> %d", small.height, large.height)
+	}
+}
+
+func TestProportionalAdvance(t *testing.T) {
+	if got, want := TextWidth("i", 1), TextWidth("m", 1); got >= want {
+		t.Errorf("i advance %d is not narrower than m advance %d", got, want)
+	}
+	if TextWidth("iiii", 1) >= TextWidth("mmmm", 1) {
+		t.Error("four i's should be narrower than four m's")
+	}
+}
+
+func TestTextWidthConsistency(t *testing.T) {
+	if TextWidth("", 1) != 0 {
+		t.Error("empty string should have zero width")
+	}
+	if got, want := TextWidth("AB", 2), 2*TextWidth("AB", 1); got != want {
+		t.Errorf("TextWidth(AB,2) = %d, want %d", got, want)
+	}
+	if got, want := TextWidth("Hello", 1), TextWidth("Hel", 1)+TextWidth("lo", 1); got != want {
+		t.Errorf("TextWidth is not additive: %d != %d", got, want)
+	}
+	if got, want := TextWidth("AB", 0), TextWidth("AB", 1); got != want {
+		t.Errorf("scale 0 = %d, want %d", got, want)
+	}
+	// DrawText advances by exactly TextWidth, so splitting a string at any
+	// rune boundary must produce identical pixels.
+	buf1 := core.NewBuffer(96, 48, core.FormatARGB8888)
+	buf2 := core.NewBuffer(96, 48, core.FormatARGB8888)
+	DrawText(buf1, 3, 3, "Hello", core.White, 2)
+	DrawText(buf2, 3, 3, "He", core.White, 2)
+	DrawText(buf2, 3+TextWidth("He", 2), 3, "llo", core.White, 2)
+	for y := 0; y < buf1.Height; y++ {
+		for x := 0; x < buf1.Width; x++ {
+			if buf1.Pixel(x, y) != buf2.Pixel(x, y) {
+				t.Fatalf("split text differs at (%d,%d)", x, y)
+			}
+		}
+	}
+}
+
+// TestBitmapFallback exercises the legacy 8x8 art directly and verifies that
+// runes outside the cmap render as '?' rather than disappearing.
+func TestBitmapFallback(t *testing.T) {
+	m := renderBitmapGlyph('A', 12)
+	if m.width != 8 || m.height != 8 || maskInk(m) == 0 {
+		t.Errorf("bitmap fallback mask: %dx%d, ink %d", m.width, m.height, maskInk(m))
+	}
+	m2 := renderBitmapGlyph('A', 36)
+	if m2.width != 24 || m2.height != 24 {
+		t.Errorf("bitmap fallback at scale 3: %dx%d", m2.width, m2.height)
+	}
+	missing := rune(0x4e00) // not in the subset
+	buf := core.NewBuffer(64, 48, core.FormatARGB8888)
+	DrawText(buf, 2, 2, string(missing), core.White, 2)
+	ink := 0
+	for y := 0; y < buf.Height; y++ {
+		for x := 0; x < buf.Width; x++ {
+			if buf.Pixel(x, y).A > 0 {
+				ink++
+			}
+		}
+	}
+	if ink == 0 {
+		t.Error("missing rune rendered nothing")
+	}
+	// Unmapped runes use the bitmap '?' glyph, whose advance is 8*scale.
+	if got, want := TextWidth(string(missing), 2), 16; got != want {
+		t.Errorf("missing rune width %d, want %d", got, want)
+	}
+	if got, want := glyphMaskFor(missing, 12).alpha, renderBitmapGlyph('?', 12).alpha; len(got) != len(want) {
+		t.Errorf("missing rune mask does not match bitmap '?'")
+	} else {
+		for i := range got {
+			if got[i] != want[i] {
+				t.Errorf("missing rune mask differs from bitmap '?' at %d", i)
+				break
+			}
+		}
 	}
 }

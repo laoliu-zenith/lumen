@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"lumen/core"
+	"lumen/render"
 )
 
 // view is a mapped toplevel with the extra wire-level links the compositor
@@ -586,7 +587,8 @@ func (c *compositor) render() {
 	c.mu.Unlock()
 
 	_ = c.renderer.Begin(rects)
-	c.renderer.Clear(core.RGB(24, 26, 32))
+	c.renderer.Clear(core.RGB(13, 17, 27))
+	render.DrawWallpaper(c.renderer, core.Accent)
 
 	for _, v := range views {
 		if v.Workspace != workspace || v.Minimized {
