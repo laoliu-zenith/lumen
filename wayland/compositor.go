@@ -27,6 +27,10 @@ type view struct {
 	lastH    int
 }
 
+// windowCornerRadius is the circular corner cut applied to every client
+// surface, matching the shell's rounded panels and overlays.
+const windowCornerRadius = 12
+
 // releaseEntry pairs a buffer with the client that should receive release.
 type releaseEntry struct {
 	client *client
@@ -598,7 +602,7 @@ func (c *compositor) render() {
 		if buf == nil {
 			continue
 		}
-		c.renderer.DrawBuffer(v.Rect(), buf, 255)
+		c.renderer.DrawBufferRounded(v.Rect(), buf, windowCornerRadius, 255)
 	}
 
 	if layer := c.srv.ShellLayer(); layer != nil {

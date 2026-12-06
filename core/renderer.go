@@ -22,6 +22,9 @@ type Renderer interface {
 	StrokeRect(r Rect, c Color, width int)
 	// DrawBuffer composites src onto the frame at dst with an alpha multiplier.
 	DrawBuffer(dst Rect, src *Buffer, alpha uint8)
+	// DrawBufferRounded is DrawBuffer with circular corners clipped out of
+	// dst. Compositors use it for client windows so they match the shell.
+	DrawBufferRounded(dst Rect, src *Buffer, radius int, alpha uint8)
 	// End presents the frame.
 	End() error
 	// Close releases framebuffer resources.

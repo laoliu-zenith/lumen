@@ -137,6 +137,83 @@ func (f *framebuffer) drawBuffer(dst core.Rect, src *core.Buffer, alpha uint8) {
 	}
 }
 
+// drawBufferRounded composites src like drawBuffer but skips pixels outside
+// a circular-corner clip. It is used for client windows so they match the
+// rounded shell surfaces.
+func (f *framebuffer) drawBufferRounded(dst core.Rect, src *core.Buffer, radius int, alpha uint8) {
+	if radius <= 0 {
+		f.drawBuffer(dst, src, alpha)
+		return
+	}
+	if src == nil || alpha == 0 || dst.IsEmpty() {
+		return
+	}
+	radius = min(radius, min(dst.W, dst.H)/2)
+
+	x0 := max(dst.X, 0)
+	y0 := max(dst.Y, 0)
+	x1 := min(dst.Right(), f.width)
+	y1 := min(dst.Bottom(), f.height)
+	if x1 > dst.X+src.Width {
+		x1 = dst.X + src.Width
+	}
+	if y1 > dst.Y+src.Height {
+		y1 = dst.Y + src.Height
+	}
+	if x0 >= x1 || y0 >= y1 {
+		return
+	}
+	sx0, sy0 := x0-dst.X, y0-dst.Y
+
+	for y := y0; y < y1; y++ {
+		sx, sy := sx0, sy0+y-y0
+		doff := y*f.stride + x0*4
+		soff := sy*src.Stride + sx*4
+		for x := x0; x < x1; x++ {
+			if soff+4 > len(src.Data) || doff+4 > len(f.data) {
+				break
+			}
+			if !insideRounded(x-dst.X, y-dst.Y, dst.W, dst.H, radius) {
+				soff += 4
+				doff += 4
+				continue
+			}
+			s := colorAt(src.Data[soff:])
+			s.A = uint8(uint32(s.A) * uint32(alpha) / 255)
+			if s.A != 0 {
+				out := core.Blend(colorAt(f.data[doff:]), s)
+				f.data[doff], f.data[doff+1], f.data[doff+2], f.data[doff+3] =
+					out.B, out.G, out.R, out.A
+			}
+			soff += 4
+			doff += 4
+		}
+	}
+}
+
+// insideRounded reports whether pixel (x,y) of a w-by-h rectangle survives a
+// circular corner cut of radius r.
+func insideRounded(x, y, w, h, r int) bool {
+	if x < 0 || y < 0 || x >= w || y >= h || r <= 0 {
+		return false
+	}
+	if x >= r && x < w-r || y >= r && y < h-r {
+		return true
+	}
+	var dx, dy int
+	switch {
+	case x < r && y < r:
+		dx, dy = r-1-x, r-1-y
+	case x >= w-r && y < r:
+		dx, dy = x-(w-r), r-1-y
+	case x < r && y >= h-r:
+		dx, dy = r-1-x, y-(h-r)
+	default:
+		dx, dy = x-(w-r), y-(h-r)
+	}
+	return dx*dx+dy*dy <= r*r
+}
+
 // colorAt decodes an ARGB8888 pixel from the start of p.
 func colorAt(p []byte) core.Color {
 	return core.Color{R: p[2], G: p[1], B: p[0], A: p[3]}
@@ -164,6 +241,10 @@ func (b *baseRenderer) DrawBuffer(dst core.Rect, src *core.Buffer, alpha uint8) 
 	b.fb.drawBuffer(dst, src, alpha)
 }
 
+func (b *baseRenderer) DrawBufferRounded(dst core.Rect, src *core.Buffer, radius int, alpha uint8) {
+	b.fb.drawBufferRounded(dst, src, radius, alpha)
+}
+
 // Compile-time check that baseRenderer really covers the drawing API.
 var _ interface {
 	Screen() core.Size
@@ -171,4 +252,5 @@ var _ interface {
 	FillRect(core.Rect, core.Color)
 	StrokeRect(core.Rect, core.Color, int)
 	DrawBuffer(core.Rect, *core.Buffer, uint8)
+	DrawBufferRounded(core.Rect, *core.Buffer, int, uint8)
 } = (*baseRenderer)(nil)

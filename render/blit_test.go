@@ -173,6 +173,34 @@ func TestDrawBufferFormatsAgree(t *testing.T) {
 	}
 }
 
+func TestDrawBufferRounded(t *testing.T) {
+	fb := newFramebuffer(24, 24)
+	bg := core.RGB(0, 0, 0)
+	fb.fillRect(fb.rect(), bg)
+	src := core.NewBuffer(24, 24, core.FormatARGB8888)
+	src.Fill(src.Rect(), testRed)
+	fb.drawBufferRounded(core.NewRect(0, 0, 24, 24), src, 8, 255)
+
+	at := func(x, y int) core.Color {
+		return colorAt(fb.data[y*fb.stride+x*4:])
+	}
+	if got := at(0, 0); got != bg {
+		t.Errorf("corner = %v, want background %v", got, bg)
+	}
+	if got := at(12, 12); got != testRed {
+		t.Errorf("center = %v, want %v", got, testRed)
+	}
+	if got := at(12, 2); got != testRed {
+		t.Errorf("top edge = %v, want %v", got, testRed)
+	}
+	// A radius of zero must behave like a plain DrawBuffer.
+	fb.fillRect(fb.rect(), bg)
+	fb.drawBufferRounded(core.NewRect(0, 0, 24, 24), src, 0, 255)
+	if got := at(0, 0); got != testRed {
+		t.Errorf("zero radius corner = %v, want %v", got, testRed)
+	}
+}
+
 func TestMemoryRenderer(t *testing.T) {
 	var r core.Renderer = newMemorySize(8, 6)
 	if r.Name() != "memory" || r.GPU() {
