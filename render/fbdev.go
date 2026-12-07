@@ -19,6 +19,13 @@ const (
 	fbioGetVscreeninfo = 0x4600
 	fbioGetFscreeninfo = 0x4602
 	fbDevicePath       = "/dev/fb0"
+
+	// kdSetMode switches the virtual terminal between text/graphics mode.
+	// Without KD_GRAPHICS the kernel's framebuffer console keeps repainting
+	// the boot logo and cursor on top of the compositor's pixels.
+	kdSetMode  = 0x4B3A
+	kdText     = 0
+	kdGraphics = 1
 )
 
 type fbBitfield struct {
@@ -67,6 +74,7 @@ type fbRenderer struct {
 	yoffset    int
 	fields     [4]fbBitfield // red, green, blue, transparency
 	direct     bool          // 32bpp BGRA: rows can be memcpy'd verbatim
+	tty        *os.File      // held in graphics mode while the renderer lives
 }
 
 func (r *fbRenderer) Name() string { return "fbdev" }
@@ -124,6 +132,19 @@ func newFBDev() (*fbRenderer, error) {
 		varInfo.green.offset == 8 && varInfo.green.length == 8 &&
 		varInfo.blue.offset == 0 && varInfo.blue.length == 8
 	r.fb = newFramebuffer(w, h)
+	// Take the console out of text mode so fbcon stops repainting its logo
+	// and cursor over the compositor's frames. Absence of a VT is fine.
+	tty, err := os.OpenFile("/dev/tty0", os.O_RDWR, 0)
+	if err != nil {
+		tty, err = os.OpenFile("/dev/console", os.O_RDWR, 0)
+	}
+	if err == nil {
+		if ioErr := rawIoctlValue(tty, kdSetMode, uintptr(kdGraphics)); ioErr == nil {
+			r.tty = tty
+		} else {
+			_ = tty.Close()
+		}
+	}
 	return r, nil
 }
 
@@ -186,6 +207,11 @@ func packField(v uint8, f fbBitfield) uint32 {
 }
 
 func (r *fbRenderer) Close() error {
+	if r.tty != nil {
+		_ = rawIoctlValue(r.tty, kdSetMode, uintptr(kdText))
+		_ = r.tty.Close()
+		r.tty = nil
+	}
 	if r.f == nil {
 		return nil
 	}

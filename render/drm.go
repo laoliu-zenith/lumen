@@ -122,7 +122,13 @@ type drmEventVblank struct {
 // rawIoctl issues an ioctl through the raw syscall interface, avoiding any
 // dependency on golang.org/x/sys/unix.
 func rawIoctl(fd *os.File, request uintptr, arg unsafe.Pointer) error {
-	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd.Fd(), request, uintptr(arg))
+	return rawIoctlValue(fd, request, uintptr(arg))
+}
+
+// rawIoctlValue passes an integer ioctl argument directly, for requests such
+// as KDSETMODE whose argument is a value rather than a pointer.
+func rawIoctlValue(fd *os.File, request, value uintptr) error {
+	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd.Fd(), request, value)
 	if errno != 0 {
 		return errno
 	}

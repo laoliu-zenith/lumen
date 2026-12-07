@@ -540,6 +540,9 @@ func (c *compositor) closeAllPools() {
 // run is the main loop. It drains all pending work before each frame so a
 // burst of requests or events results in a single presentation.
 func (c *compositor) run() {
+	// Present the initial (empty) scene immediately. Without this the loop
+	// blocks on its first event and the kernel boot logo stays on screen.
+	c.render()
 	events := c.srv.input
 	for {
 		select {
