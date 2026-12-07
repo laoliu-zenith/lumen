@@ -109,6 +109,11 @@ func New(opts Options) (*Compositor, error) {
 		r.Close()
 		return nil, err
 	}
+	// Absolute devices (tablets, touchscreens) report coordinates in their
+	// own range; map them to the renderer's actual output, not fb0's virtual
+	// size which may differ or be absent.
+	sz := r.Screen()
+	im.SetScreenSize(sz.W, sz.H)
 	hub := newEventHub(im.Events())
 	go hub.run()
 
@@ -131,6 +136,9 @@ func (c *Compositor) Server() *wayland.Server { return c.server }
 // Events returns a new subscriber to the merged input event stream. Each
 // call yields an independent channel; closing the compositor closes it.
 func (c *Compositor) Events() <-chan core.Event { return c.hub.subscribe() }
+
+// InputDevices lists the evdev devices that were opened, for diagnostics.
+func (c *Compositor) InputDevices() [][2]string { return c.input.Devices() }
 
 // Renderer returns the active renderer.
 func (c *Compositor) Renderer() core.Renderer { return c.renderer }

@@ -64,6 +64,21 @@ func New() (*Manager, error) {
 // Events returns the merged stream of events from all input devices.
 func (m *Manager) Events() <-chan core.Event { return m.events }
 
+// SetScreenSize maps absolute pointer axes to the renderer's output instead
+// of the fbdev virtual size discovered at startup.
+func (m *Manager) SetScreenSize(w, h int) { m.pointer.setScreenSize(w, h) }
+
+// Devices lists the evdev nodes that were opened, useful for diagnosing
+// missing mice on virtual machines. The first name is the device name, the
+// second is its /dev/input path.
+func (m *Manager) Devices() [][2]string {
+	out := make([][2]string, 0, len(m.devices))
+	for _, d := range m.devices {
+		out = append(out, [2]string{d.name, d.path})
+	}
+	return out
+}
+
 // Name identifies this input source.
 func (m *Manager) Name() string { return "evdev" }
 

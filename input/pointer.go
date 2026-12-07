@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"lumen/core"
 )
@@ -28,9 +29,23 @@ const (
 // pointerState holds the shared, screen-space cursor position. It is accessed
 // only from device reader goroutines through the single Manager.
 type pointerState struct {
+	mu           sync.Mutex
 	x, y         int
 	w, h         int
 	fracX, fracY float64
+}
+
+// setScreenSize keeps absolute pointer coordinates mapped to the renderer's
+// real output. fbdev virtual size may differ from (or be absent on) the
+// compositor's output, so the renderer is the authoritative source.
+func (p *pointerState) setScreenSize(w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.w, p.h = w, h
+	p.x, p.y = clamp(p.x, 0, w-1), clamp(p.y, 0, h-1)
 }
 
 func newPointerState(w, h int) *pointerState {
@@ -92,6 +107,8 @@ func accelerate(dx, dy int) (int, int) {
 // moveRel applies acceleration, keeps sub-pixel remainders, clamps the cursor
 // to the output and returns a pointer motion event.
 func (p *pointerState) moveRel(dx, dy int32, timeNS uint64) core.Event {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	ax, ay := accelerate(int(dx), int(dy))
 	fx := float64(ax) + p.fracX
 	fy := float64(ay) + p.fracY
@@ -125,6 +142,8 @@ func normalizeAbs(value int32, info inputAbsInfo, span int) int {
 
 // moveAbsX/Y update a single absolute axis and return the resulting motion.
 func (p *pointerState) moveAbsX(value int32, info inputAbsInfo, timeNS uint64) core.Event {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	x := normalizeAbs(value, info, p.w)
 	dx := x - p.x
 	p.x = x
@@ -138,6 +157,8 @@ func (p *pointerState) moveAbsX(value int32, info inputAbsInfo, timeNS uint64) c
 }
 
 func (p *pointerState) moveAbsY(value int32, info inputAbsInfo, timeNS uint64) core.Event {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	y := normalizeAbs(value, info, p.h)
 	dy := y - p.y
 	p.y = y
