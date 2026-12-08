@@ -71,9 +71,13 @@ func newCompositor(s *Server, r core.Renderer) *compositor {
 		srv:      s,
 		renderer: r,
 		damage:   core.NewDamage(core.Rect{X: 0, Y: 0, W: size.W, H: size.H}),
-		dirty:    true,
-		pools:    make(map[*shmPool]struct{}),
-		cursor:   makeCursor(),
+		// Start with the cursor in the middle of the output. At (0,0) it is
+		// hidden behind the panel, which makes it look as if there is no
+		// mouse at all until the first pointer event arrives.
+		pointer: core.Point{X: size.W / 2, Y: size.H / 2},
+		dirty:   true,
+		pools:   make(map[*shmPool]struct{}),
+		cursor:  makeCursor(),
 	}
 	return c
 }
