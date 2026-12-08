@@ -653,7 +653,13 @@ func (c *compositor) handleInput(e core.Event) {
 	case core.EventKey:
 		c.routeKey(e.Key, e.TimeNS)
 	case core.EventPointerMotion:
+		old := c.pointer
 		c.pointer = core.Point{X: e.Pointer.X, Y: e.Pointer.Y}
+		// Repaint both the old and new cursor rectangles; without this the
+		// hardware cursor never moves even though pointer events arrive.
+		c.damage.Add(core.Rect{X: old.X - 2, Y: old.Y - 2, W: 20, H: 26})
+		c.damage.Add(core.Rect{X: e.Pointer.X - 2, Y: e.Pointer.Y - 2, W: 20, H: 26})
+		c.dirty = true
 		c.updatePointerFocusLocked()
 		c.sendPointerMotionLocked(e.TimeNS)
 	case core.EventPointerButton:
