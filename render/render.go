@@ -6,6 +6,7 @@
 package render
 
 import (
+	"fmt"
 	"os"
 
 	"lumen/core"
@@ -22,6 +23,8 @@ func New(preferGPU bool) (core.Renderer, error) {
 	if os.Getenv("DISPLAY") != "" {
 		if r, err := newX11(); err == nil {
 			return r, nil
+		} else {
+			fmt.Fprintf(os.Stderr, "gone-desktop: x11 backend unavailable: %v\n", err)
 		}
 	}
 	if preferGPU {

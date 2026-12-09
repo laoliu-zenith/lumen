@@ -142,35 +142,46 @@ func newX11() (core.Renderer, error) {
 	if display == "" {
 		return nil, errors.New("x11: DISPLAY is not set")
 	}
-	conn, err := dialDisplay(display)
-	if err != nil {
-		return nil, err
+	auth := readXauth(display)
+	auth = append(auth, xauthEntry{}) // last resort: no authentication
+	var lastErr error
+	for _, entry := range auth {
+		conn, err := dialDisplay(display)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		c := &x11Client{conn: conn, bo: binary.LittleEndian}
+		if err := c.handshake(entry.name, entry.data); err != nil {
+			_ = conn.Close()
+			lastErr = err
+			continue
+		}
+		w, h := x11WindowSize()
+		if err := c.createWindow(w, h); err != nil {
+			_ = conn.Close()
+			lastErr = err
+			continue
+		}
+		return &x11Renderer{
+			baseRenderer: baseRenderer{fb: newFramebuffer(w, h)},
+			conn:         conn,
+			bo:           c.bo,
+			win:          c.win,
+			gc:           c.gc,
+			depth:        c.depth,
+			red:          c.red,
+			green:        c.green,
+			blue:         c.blue,
+			redShift:     shift(c.red),
+			greenShift:   shift(c.green),
+			blueShift:    shift(c.blue),
+		}, nil
 	}
-	c := &x11Client{conn: conn, bo: binary.LittleEndian}
-	if err := c.handshake(display); err != nil {
-		conn.Close()
-		return nil, err
+	if lastErr == nil {
+		lastErr = errors.New("x11: no authentication candidates")
 	}
-
-	w, h := x11WindowSize()
-	if err := c.createWindow(w, h); err != nil {
-		conn.Close()
-		return nil, err
-	}
-	return &x11Renderer{
-		baseRenderer: baseRenderer{fb: newFramebuffer(w, h)},
-		conn:         conn,
-		bo:           c.bo,
-		win:          c.win,
-		gc:           c.gc,
-		depth:        c.depth,
-		red:          c.red,
-		green:        c.green,
-		blue:         c.blue,
-		redShift:     shift(c.red),
-		greenShift:   shift(c.green),
-		blueShift:    shift(c.blue),
-	}, nil
+	return nil, lastErr
 }
 
 func x11WindowSize() (int, int) {
@@ -261,8 +272,7 @@ func parseDisplay(display string) (host, number, screen string) {
 	return host, rest, "0"
 }
 
-func (c *x11Client) handshake(display string) error {
-	authName, authData := readXauth(display)
+func (c *x11Client) handshake(authName string, authData []byte) error {
 	name := []byte(authName)
 	data := authData
 	req := make([]byte, 12+pad4(len(name))+pad4(len(data)))
@@ -409,27 +419,48 @@ func readFull(conn net.Conn, b []byte) (int, error) {
 	return total, nil
 }
 
-// readXauth looks up the MIT-MAGIC-COOKIE-1 entry matching the display.
-func readXauth(display string) (string, []byte) {
+// xauthEntry is one candidate authentication cookie for the X server.
+type xauthEntry struct {
+	name string
+	data []byte
+}
+
+// readXauth returns every MIT-MAGIC-COOKIE-1 entry for the display number,
+// preferred variants first. SSH forwarding writes the cookie under varying
+// family/address combinations (local/unix, localhost, 127.0.0.1, hostname),
+// so trying a single combination is not enough.
+func readXauth(display string) []xauthEntry {
 	path := os.Getenv("XAUTHORITY")
 	if path == "" {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", nil
+			return nil
 		}
 		path = filepath.Join(home, ".Xauthority")
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", nil
+		return nil
 	}
 	host, num, _ := parseDisplay(display)
-	family := uint16(256) // FamilyLocal
-	addr := []byte("")
-	if host != "" && host != "unix" && host != "localhost" {
-		family, addr = 0, []byte(host) // FamilyInternet
+	hostname, _ := os.Hostname()
+	preferred := []struct {
+		family uint16
+		addr   string
+	}{
+		{256, ""}, {256, hostname}, {256, host},
+		{0, "127.0.0.1"}, {0, "localhost"}, {0, host},
 	}
-	wantNumber := []byte(num)
+
+	// Parse once into records.
+	type record struct {
+		family uint16
+		addr   string
+		number string
+		name   string
+		cookie []byte
+	}
+	var records []record
 	for len(data) >= 12 {
 		fn := binary.BigEndian.Uint16(data[0:])
 		al := int(binary.BigEndian.Uint16(data[2:]))
@@ -440,14 +471,38 @@ func readXauth(display string) (string, []byte) {
 		if size > len(data) {
 			break
 		}
-		address := data[12 : 12+al]
-		number := data[12+al : 12+al+nl]
-		name := data[12+al+nl : 12+al+nl+xl]
-		cookie := data[12+al+nl+xl : size]
-		if fn == family && string(address) == string(addr) && string(number) == string(wantNumber) && string(name) == "MIT-MAGIC-COOKIE-1" {
-			return string(name), cookie
-		}
+		records = append(records, record{
+			family: fn,
+			addr:   string(data[12 : 12+al]),
+			number: string(data[12+al : 12+al+nl]),
+			name:   string(data[12+al+nl : 12+al+nl+xl]),
+			cookie: append([]byte(nil), data[12+al+nl+xl:size]...),
+		})
 		data = data[size:]
 	}
-	return "", nil
+
+	seen := map[string]bool{}
+	var out []xauthEntry
+	add := func(r record) {
+		key := fmt.Sprintf("%s:%x", r.name, r.cookie)
+		if seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, xauthEntry{name: r.name, data: r.cookie})
+	}
+	for _, p := range preferred {
+		for _, r := range records {
+			if r.family == p.family && r.addr == p.addr && r.number == num && r.name == "MIT-MAGIC-COOKIE-1" {
+				add(r)
+			}
+		}
+	}
+	// Any remaining cookie with the right display number is still worth a try.
+	for _, r := range records {
+		if r.number == num && r.name == "MIT-MAGIC-COOKIE-1" {
+			add(r)
+		}
+	}
+	return out
 }
