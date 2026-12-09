@@ -429,23 +429,39 @@ type xauthEntry struct {
 	data []byte
 }
 
+// xauthPaths lists the cookie files worth trying, in priority order.
+func xauthPaths() []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(p string) {
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		out = append(out, p)
+	}
+	add(os.Getenv("XAUTHORITY"))
+	if home, err := os.UserHomeDir(); err == nil {
+		add(filepath.Join(home, ".Xauthority"))
+	}
+	if user := os.Getenv("SUDO_USER"); user != "" && user != "root" {
+		add(filepath.Join("/home", user, ".Xauthority"))
+	}
+	matches, _ := filepath.Glob("/tmp/ssh-*/xauth*")
+	for _, p := range matches {
+		add(p)
+	}
+	return out
+}
+
 // readXauth returns every MIT-MAGIC-COOKIE-1 entry for the display number,
 // preferred variants first. SSH forwarding writes the cookie under varying
 // family/address combinations (local/unix, localhost, 127.0.0.1, hostname),
 // so trying a single combination is not enough.
 func readXauth(display string) []xauthEntry {
-	path := os.Getenv("XAUTHORITY")
-	if path == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return nil
-		}
-		path = filepath.Join(home, ".Xauthority")
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil
-	}
+	// Under sudo the effective HOME is /root while the SSH cookie belongs to
+	// the original user. Read every plausible cookie store, deduplicated.
+	paths := xauthPaths()
 	host, num, _ := parseDisplay(display)
 	hostname, _ := os.Hostname()
 	preferred := []struct {
@@ -465,24 +481,48 @@ func readXauth(display string) []xauthEntry {
 		cookie []byte
 	}
 	var records []record
-	for len(data) >= 12 {
-		fn := binary.BigEndian.Uint16(data[0:])
-		al := int(binary.BigEndian.Uint16(data[2:]))
-		nl := int(binary.BigEndian.Uint16(data[4:]))
-		xl := int(binary.BigEndian.Uint16(data[6:]))
-		dl := int(binary.BigEndian.Uint16(data[8:]))
-		size := 12 + al + nl + xl + dl
-		if size > len(data) {
-			break
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
 		}
-		records = append(records, record{
-			family: fn,
-			addr:   string(data[12 : 12+al]),
-			number: string(data[12+al : 12+al+nl]),
-			name:   string(data[12+al+nl : 12+al+nl+xl]),
-			cookie: append([]byte(nil), data[12+al+nl+xl:size]...),
-		})
-		data = data[size:]
+		// Xauthority records interleave a 2-byte length with each field:
+		// family, addr-len+addr, number-len+number, name-len+name, data-len+data.
+		for len(data) >= 4 {
+			off := 0
+			fn := binary.BigEndian.Uint16(data[off:])
+			off += 2
+			al := int(binary.BigEndian.Uint16(data[off:]))
+			off += 2
+			if off+al+2 > len(data) {
+				break
+			}
+			addr := string(data[off : off+al])
+			off += al
+			nl := int(binary.BigEndian.Uint16(data[off:]))
+			off += 2
+			if off+nl+2 > len(data) {
+				break
+			}
+			number := string(data[off : off+nl])
+			off += nl
+			xl := int(binary.BigEndian.Uint16(data[off:]))
+			off += 2
+			if off+xl+2 > len(data) {
+				break
+			}
+			name := string(data[off : off+xl])
+			off += xl
+			dl := int(binary.BigEndian.Uint16(data[off:]))
+			off += 2
+			if off+dl > len(data) {
+				break
+			}
+			cookie := append([]byte(nil), data[off:off+dl]...)
+			off += dl
+			records = append(records, record{family: fn, addr: addr, number: number, name: name, cookie: cookie})
+			data = data[off:]
+		}
 	}
 
 	seen := map[string]bool{}
