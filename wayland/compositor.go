@@ -450,6 +450,11 @@ func (c *compositor) onKeyboardCreated(cl *client, obj *wlObject) {
 	c.mu.Unlock()
 	cl.send(obj, evKeyboardModifiers, uval(c.srv.nextSerial()),
 		uval(mods), uval(0), uval(0), uval(0))
+	// wl_keyboard v4+ clients wait for repeat_info before considering the
+	// keyboard ready; without it GTK reports a fatal protocol error.
+	if obj.version >= 4 {
+		cl.send(obj, evKeyboardRepeatInfo, uval(0), uval(0))
+	}
 	if focus != nil && focus.client == cl {
 		cl.send(obj, evKeyboardEnter, uval(c.srv.nextSerial()),
 			uval(focus.surface.obj.id), aval(nil))
@@ -764,6 +769,9 @@ func (c *compositor) routeScroll(p core.PointerEvent, timeNS uint64) {
 		value := p.AxisY
 		if p.AxisSteps != 0 {
 			value = float64(p.AxisSteps)
+		}
+		if cl.pointer.version >= 5 {
+			cl.send(cl.pointer, evPointerAxisSource, uval(0)) // wheel
 		}
 		cl.send(cl.pointer, evPointerAxis, uval(ms), uval(axisVertical), fval(value))
 	}

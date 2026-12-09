@@ -8,33 +8,35 @@ package wayland
 
 // Interface names used in wl_registry.bind and error reporting.
 const (
-	ifaceDisplay            = "wl_display"
-	ifaceRegistry           = "wl_registry"
-	ifaceCallback           = "wl_callback"
-	ifaceCompositor         = "wl_compositor"
-	ifaceRegion             = "wl_region"
-	ifaceSurface            = "wl_surface"
-	ifaceSHM                = "wl_shm"
-	ifaceSHMPool            = "wl_shm_pool"
-	ifaceBuffer             = "wl_buffer"
-	ifaceSeat               = "wl_seat"
-	ifacePointer            = "wl_pointer"
-	ifaceKeyboard           = "wl_keyboard"
-	ifaceTouch              = "wl_touch"
-	ifaceOutput             = "wl_output"
-	ifaceDataDeviceManager  = "wl_data_device_manager"
-	ifaceDataSource         = "wl_data_source"
-	ifaceDataDevice         = "wl_data_device"
-	ifaceXDGWMBase          = "xdg_wm_base"
-	ifaceXDGSurface         = "xdg_surface"
-	ifaceXDGToplevel        = "xdg_toplevel"
-	ifaceXDGPopup           = "xdg_popup"
-	ifaceXDGPositioner      = "xdg_positioner"
+	ifaceDisplay           = "wl_display"
+	ifaceRegistry          = "wl_registry"
+	ifaceCallback          = "wl_callback"
+	ifaceCompositor        = "wl_compositor"
+	ifaceRegion            = "wl_region"
+	ifaceSurface           = "wl_surface"
+	ifaceSHM               = "wl_shm"
+	ifaceSHMPool           = "wl_shm_pool"
+	ifaceBuffer            = "wl_buffer"
+	ifaceSeat              = "wl_seat"
+	ifacePointer           = "wl_pointer"
+	ifaceKeyboard          = "wl_keyboard"
+	ifaceTouch             = "wl_touch"
+	ifaceOutput            = "wl_output"
+	ifaceSubcompositor     = "wl_subcompositor"
+	ifaceSubsurface        = "wl_subsurface"
+	ifaceDataDeviceManager = "wl_data_device_manager"
+	ifaceDataSource        = "wl_data_source"
+	ifaceDataDevice        = "wl_data_device"
+	ifaceXDGWMBase         = "xdg_wm_base"
+	ifaceXDGSurface        = "xdg_surface"
+	ifaceXDGToplevel       = "xdg_toplevel"
+	ifaceXDGPopup          = "xdg_popup"
+	ifaceXDGPositioner     = "xdg_positioner"
 )
 
 // wl_display opcodes.
 const (
-	opDisplaySync       = 0 // sync(callback: new_id wl_callback)
+	opDisplaySync        = 0 // sync(callback: new_id wl_callback)
 	opDisplayGetRegistry = 1 // get_registry(registry: new_id wl_registry)
 )
 const (
@@ -47,7 +49,7 @@ const (
 	opRegistryBind = 0 // bind(name, interface, version, id)
 )
 const (
-	evRegistryGlobal      = 0 // global(name, interface, version)
+	evRegistryGlobal       = 0 // global(name, interface, version)
 	evRegistryGlobalRemove = 1 // global_remove(name)
 )
 
@@ -89,14 +91,14 @@ const (
 
 // wl_shm / wl_shm_pool / wl_buffer opcodes.
 const (
-	opSHMCreatePool      = 0 // create_pool(id, fd, size)
-	opSHMPoolDestroy     = 0
+	opSHMCreatePool       = 0 // create_pool(id, fd, size)
+	opSHMPoolDestroy      = 0
 	opSHMPoolCreateBuffer = 1 // create_buffer(id, offset, width, height, stride, format)
-	opSHMPoolResize      = 2 // resize(size) [v2]
-	opBufferDestroy      = 0
+	opSHMPoolResize       = 2 // resize(size) [v2]
+	opBufferDestroy       = 0
 )
 const (
-	evSHMFormat   = 0 // format(format)
+	evSHMFormat     = 0 // format(format)
 	evBufferRelease = 0 // release()
 )
 
@@ -119,11 +121,11 @@ const (
 )
 
 const (
-	opXDGSurfaceDestroy          = 0
-	opXDGSurfaceGetToplevel      = 1 // get_toplevel(id: new_id xdg_toplevel)
-	opXDGSurfaceGetPopup         = 2 // get_popup(id, parent, positioner)
+	opXDGSurfaceDestroy           = 0
+	opXDGSurfaceGetToplevel       = 1 // get_toplevel(id: new_id xdg_toplevel)
+	opXDGSurfaceGetPopup          = 2 // get_popup(id, parent, positioner)
 	opXDGSurfaceSetWindowGeometry = 3 // set_window_geometry(x, y, width, height)
-	opXDGSurfaceAckConfigure     = 4 // ack_configure(serial)
+	opXDGSurfaceAckConfigure      = 4 // ack_configure(serial)
 )
 const (
 	evXDGSurfaceConfigure = 0 // configure(serial)
@@ -131,14 +133,14 @@ const (
 
 const (
 	opToplevelDestroy         = 0
-	opToplevelSetParent       = 1  // set_parent(parent)
-	opToplevelSetTitle        = 2  // set_title(title)
-	opToplevelSetAppID        = 3  // set_app_id(app_id)
-	opToplevelShowWindowMenu  = 4  // show_window_menu(seat, serial, x, y)
-	opToplevelMove            = 5  // move(seat, serial)
-	opToplevelResize          = 6  // resize(seat, serial, edges)
-	opToplevelSetMaxSize      = 7  // set_max_size(width, height)
-	opToplevelSetMinSize      = 8  // set_min_size(width, height)
+	opToplevelSetParent       = 1 // set_parent(parent)
+	opToplevelSetTitle        = 2 // set_title(title)
+	opToplevelSetAppID        = 3 // set_app_id(app_id)
+	opToplevelShowWindowMenu  = 4 // show_window_menu(seat, serial, x, y)
+	opToplevelMove            = 5 // move(seat, serial)
+	opToplevelResize          = 6 // resize(seat, serial, edges)
+	opToplevelSetMaxSize      = 7 // set_max_size(width, height)
+	opToplevelSetMinSize      = 8 // set_min_size(width, height)
 	opToplevelSetMaximized    = 9
 	opToplevelUnsetMaximized  = 10
 	opToplevelSetFullscreen   = 11 // set_fullscreen(output)
@@ -162,16 +164,16 @@ const (
 
 // xdg_positioner is a pure request-side helper; all its requests are inert.
 const (
-	opPositionerDestroy              = 0
-	opPositionerSetSize              = 1
-	opPositionerSetAnchorRect        = 2
-	opPositionerSetAnchor            = 3
-	opPositionerSetGravity           = 4
-	opPositionerSetConstraintAdjust  = 5
-	opPositionerSetOffset            = 6
-	opPositionerSetReactive          = 7
-	opPositionerSetParentSize        = 8
-	opPositionerSetParentConfigure   = 9
+	opPositionerDestroy             = 0
+	opPositionerSetSize             = 1
+	opPositionerSetAnchorRect       = 2
+	opPositionerSetAnchor           = 3
+	opPositionerSetGravity          = 4
+	opPositionerSetConstraintAdjust = 5
+	opPositionerSetOffset           = 6
+	opPositionerSetReactive         = 7
+	opPositionerSetParentSize       = 8
+	opPositionerSetParentConfigure  = 9
 )
 
 // wl_seat / wl_keyboard / wl_pointer / wl_touch opcodes.
@@ -197,11 +199,12 @@ const (
 	opKeyboardRelease = 0 // release() [v4]
 )
 const (
-	evKeyboardKeymap    = 0 // keymap(format, fd, size)
-	evKeyboardEnter     = 1 // enter(serial, surface, keys: array)
-	evKeyboardLeave     = 2 // leave(serial, surface)
-	evKeyboardKey       = 3 // key(serial, time, key, state)
-	evKeyboardModifiers = 4 // modifiers(serial, depressed, latched, locked, group)
+	evKeyboardKeymap     = 0 // keymap(format, fd, size)
+	evKeyboardEnter      = 1 // enter(serial, surface, keys: array)
+	evKeyboardLeave      = 2 // leave(serial, surface)
+	evKeyboardKey        = 3 // key(serial, time, key, state)
+	evKeyboardModifiers  = 4 // modifiers(serial, depressed, latched, locked, group)
+	evKeyboardRepeatInfo = 5 // repeat_info(rate, delay) [v4]
 )
 
 const (
@@ -252,15 +255,29 @@ const (
 	evOutputDescription = 5 // description(description) [v4]
 )
 
+// wl_subcompositor / wl_subsurface opcodes.
+const (
+	opSubDestroy       = 0
+	opSubGetSubsurface = 1 // get_subsurface(id, surface, parent)
+)
+const (
+	opSubsurfaceDestroy     = 0
+	opSubsurfaceSetPosition = 1 // set_position(x, y)
+	opSubsurfacePlaceAbove  = 2 // place_above(sibling)
+	opSubsurfacePlaceBelow  = 3 // place_below(sibling)
+	opSubsurfaceSetSync     = 4 // set_sync()
+	opSubsurfaceSetDesync   = 5 // set_desync()
+)
+
 // wl_data_device_manager / wl_data_source / wl_data_device opcodes.
 const (
 	opDDMCreateDataSource = 0 // create_data_source(id: new_id wl_data_source)
 	opDDMGetDataDevice    = 1 // get_data_device(id, seat)
 )
 const (
-	opDataSourceOffer       = 0 // offer(mime_type)
-	opDataSourceDestroy     = 1
-	opDataSourceSetActions  = 2 // set_actions(actions) [v3]
+	opDataSourceOffer      = 0 // offer(mime_type)
+	opDataSourceDestroy    = 1
+	opDataSourceSetActions = 2 // set_actions(actions) [v3]
 )
 const (
 	opDataDeviceStartDrag    = 0 // start_drag(source, origin, icon, seat, serial)
@@ -277,11 +294,11 @@ const (
 
 // wl_display protocol error codes.
 const (
-	protoErrInvalidObject    = 1
-	protoErrInvalidMethod    = 2
-	protoErrInvalidArgument  = 3
-	protoErrNoMemory         = 4
-	protoErrImplementation   = 5
+	protoErrInvalidObject   = 1
+	protoErrInvalidMethod   = 2
+	protoErrInvalidArgument = 3
+	protoErrNoMemory        = 4
+	protoErrImplementation  = 5
 )
 
 // opSpec describes one request or event: its symbolic name and wire
@@ -429,6 +446,7 @@ var ifaceSpecs = map[string]*ifaceSpec{
 			{name: "leave", sig: "uo"},
 			{name: "key", sig: "uuuu"},
 			{name: "modifiers", sig: "uuuuu"},
+			{name: "repeat_info", sig: "uu"},
 		},
 	},
 	ifaceTouch: {
@@ -458,6 +476,24 @@ var ifaceSpecs = map[string]*ifaceSpec{
 			{name: "scale", sig: "i"},
 			{name: "name", sig: "s"},
 			{name: "description", sig: "s"},
+		},
+	},
+	ifaceSubcompositor: {
+		name: ifaceSubcompositor, version: 1,
+		requests: []opSpec{
+			{name: "destroy", sig: ""},
+			{name: "get_subsurface", sig: "noo"},
+		},
+	},
+	ifaceSubsurface: {
+		name: ifaceSubsurface, version: 1,
+		requests: []opSpec{
+			{name: "destroy", sig: ""},
+			{name: "set_position", sig: "ii"},
+			{name: "place_above", sig: "o"},
+			{name: "place_below", sig: "o"},
+			{name: "set_sync", sig: ""},
+			{name: "set_desync", sig: ""},
 		},
 	},
 	ifaceDataDeviceManager: {
@@ -603,6 +639,7 @@ var globals = []global{
 	{name: 4, iface: ifaceSeat, version: 5},
 	{name: 5, iface: ifaceOutput, version: 3},
 	{name: 6, iface: ifaceDataDeviceManager, version: 3},
+	{name: 7, iface: ifaceSubcompositor, version: 1},
 }
 
 // globalByName looks up a registered global.
@@ -654,6 +691,9 @@ var createdByRequest = map[string]map[uint16]createdObject{
 		opSeatGetPointer:  {arg: 0, iface: ifacePointer},
 		opSeatGetKeyboard: {arg: 0, iface: ifaceKeyboard},
 		opSeatGetTouch:    {arg: 0, iface: ifaceTouch},
+	},
+	ifaceSubcompositor: {
+		opSubGetSubsurface: {arg: 0, iface: ifaceSubsurface},
 	},
 	ifaceDataDeviceManager: {
 		opDDMCreateDataSource: {arg: 0, iface: ifaceDataSource},

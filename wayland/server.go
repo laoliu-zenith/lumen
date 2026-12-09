@@ -46,13 +46,18 @@ type xdgToplevel struct {
 }
 
 type xdgPopup struct {
-	obj    *wlObject
-	xdg    *xdgSurface
+	obj *wlObject
+	xdg *xdgSurface
 }
 
 type keyboardObject struct {
 	obj *wlObject
 }
+
+// subsurfaceObject is the protocol role attached to a wl_surface by
+// wl_subcompositor.get_subsurface. The compositor already draws the surface;
+// stacking and sync requests are accepted but do not change that ordering.
+type subsurfaceObject struct{ obj *wlObject }
 
 type pointerObject struct {
 	obj     *wlObject
@@ -524,7 +529,14 @@ func (c *client) readLoop() {
 			}
 			// Register the new_id object now so a following request in the
 			// same read can be decoded with the correct interface signature.
-			if created, ok := createdBy(obj.iface, hdr.opcode); ok && created.arg < len(vals) {
+			if obj.iface == ifaceRegistry && hdr.opcode == opRegistryBind && len(vals) >= 4 {
+				// The interface of a bound global is only known from the
+				// registry name. Pre-register it so requests that follow bind
+				// in the same socket read can still be decoded.
+				if g := globalByName(vals[0].u); g != nil {
+					c.preCreateObject(vals[3].u, g.iface, vals[2].u)
+				}
+			} else if created, ok := createdBy(obj.iface, hdr.opcode); ok && created.arg < len(vals) {
 				c.preCreateObject(vals[created.arg].u, created.iface, obj.version)
 			}
 			select {
@@ -585,6 +597,10 @@ func (s *Server) handleRequest(r request) {
 		s.handleSeat(r, obj)
 	case ifacePointer:
 		s.handlePointer(r, obj)
+	case ifaceSubcompositor:
+		s.handleSubcompositor(r, obj)
+	case ifaceSubsurface:
+		s.handleSubsurface(r, obj)
 	case ifaceKeyboard, ifaceTouch, ifaceOutput:
 		s.handleRelease(r, obj)
 	case ifaceDataDeviceManager:
@@ -981,6 +997,31 @@ func (s *Server) handlePointer(r request, obj *wlObject) {
 func (s *Server) handleRelease(r request, obj *wlObject) {
 	if r.opcode == 0 {
 		r.client.deleteObject(obj.id)
+	}
+}
+
+func (s *Server) handleSubcompositor(r request, obj *wlObject) {
+	switch r.opcode {
+	case opSubDestroy:
+		r.client.deleteObject(obj.id)
+	case opSubGetSubsurface:
+		created, ok := r.client.createObject(r.args[0].u, ifaceSubsurface, obj.version, &subsurfaceObject{})
+		if !ok {
+			r.client.protocolError(obj, protoErrInvalidObject, "duplicate subsurface id")
+			return
+		}
+		created.impl.(*subsurfaceObject).obj = created
+	default:
+	}
+}
+
+func (s *Server) handleSubsurface(r request, obj *wlObject) {
+	switch r.opcode {
+	case opSubsurfaceDestroy:
+		r.client.deleteObject(obj.id)
+	default:
+		// set_position / place_above / place_below / set_sync / set_desync
+		// are accepted without changing the current simple stacking order.
 	}
 }
 
