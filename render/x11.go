@@ -447,9 +447,11 @@ func xauthPaths() []string {
 	if user := os.Getenv("SUDO_USER"); user != "" && user != "root" {
 		add(filepath.Join("/home", user, ".Xauthority"))
 	}
-	matches, _ := filepath.Glob("/tmp/ssh-*/xauth*")
-	for _, p := range matches {
-		add(p)
+	for _, pattern := range []string{"/tmp/ssh-*/xauth*", "/tmp/xauth*", "/run/user/*/xauth*"} {
+		matches, _ := filepath.Glob(pattern)
+		for _, p := range matches {
+			add(p)
+		}
 	}
 	return out
 }
@@ -561,6 +563,13 @@ func readXauth(display string) []xauthEntry {
 // family forms the raw file parser may not recognise.
 func xauthListCookies(num string) []xauthEntry {
 	out, err := exec.Command("xauth", "list").Output()
+	if err != nil || len(out) == 0 {
+		// Under sudo the cookie belongs to the invoking user; ask xauth as
+		// that user rather than root.
+		if user := os.Getenv("SUDO_USER"); user != "" && user != "root" {
+			out, err = exec.Command("runuser", "-u", user, "--", "xauth", "list").Output()
+		}
+	}
 	if err != nil {
 		return nil
 	}
