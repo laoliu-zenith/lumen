@@ -1,0 +1,453 @@
+package render
+
+import (
+	"encoding/binary"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+
+	"lumen/core"
+)
+
+// x11Renderer presents the compositor's raster in an X11 window using only
+// the standard library. This is the backend for X forwarding (ssh -X) and
+// nested X sessions, where neither /dev/fb0 nor DRM master is available.
+type x11Renderer struct {
+	baseRenderer
+	conn                            net.Conn
+	bo                              binary.ByteOrder
+	win                             uint32
+	gc                              uint32
+	depth                           uint8
+	format                          uint8 // visual masks
+	red, green, blue                uint32
+	redShift, greenShift, blueShift uint
+	closed                          bool
+	mu                              sync.Mutex
+}
+
+var _ core.Renderer = (*x11Renderer)(nil)
+
+const (
+	xCreateWindow  = 1
+	xMapWindow     = 8
+	xPutImage      = 72
+	xCreateGC      = 55
+	xDestroyWindow = 4
+	xFreeGC        = 60
+
+	cwBackPixel  = 1 << 1
+	cwEventMask  = 1 << 11
+	exposureMask = 1 << 15
+
+	imageFormatZPixmap = 2
+)
+
+func (r *x11Renderer) Name() string            { return "x11" }
+func (r *x11Renderer) GPU() bool               { return false }
+func (r *x11Renderer) Begin([]core.Rect) error { return nil }
+
+func (r *x11Renderer) End() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return errors.New("x11: renderer closed")
+	}
+	w, h := r.fb.width, r.fb.height
+	rowBytes := w * 4
+	data := make([]byte, rowBytes*h)
+	for y := 0; y < h; y++ {
+		src := r.fb.data[y*r.fb.stride:]
+		dst := data[y*rowBytes:]
+		for x := 0; x < w; x++ {
+			c := colorAt(src[x*4:])
+			v := uint32(c.R)<<r.redShift | uint32(c.G)<<r.greenShift | uint32(c.B)<<r.blueShift
+			r.bo.PutUint32(dst[x*4:], v)
+		}
+	}
+
+	// X11 request lengths are CARD16 (in 4-byte words), so a full frame
+	// cannot be sent in one PutImage. Split it into row batches.
+	const maxRows = 32
+	for y0 := 0; y0 < h; y0 += maxRows {
+		rows := maxRows
+		if y0+rows > h {
+			rows = h - y0
+		}
+		chunk := data[y0*rowBytes : (y0+rows)*rowBytes]
+		pad := (len(chunk) + 3) &^ 3
+		fixed := 24
+		b := make([]byte, fixed+pad)
+		b[0] = xPutImage
+		b[1] = imageFormatZPixmap
+		r.bo.PutUint16(b[2:], uint16((fixed+pad)/4))
+		r.bo.PutUint32(b[4:], r.win)
+		r.bo.PutUint32(b[8:], r.gc)
+		r.bo.PutUint16(b[12:], uint16(w))
+		r.bo.PutUint16(b[14:], uint16(rows))
+		r.bo.PutUint16(b[16:], 0)          // src x
+		r.bo.PutUint16(b[18:], uint16(y0)) // src y
+		b[20] = 0                          // left pad
+		b[21] = r.depth
+		copy(b[fixed:], chunk)
+		if _, err := r.conn.Write(b); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (r *x11Renderer) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closed {
+		return nil
+	}
+	r.closed = true
+	// Best-effort cleanup; the connection may already be gone.
+	_ = r.freeGC()
+	_ = r.destroyWindow()
+	err := r.conn.Close()
+	return err
+}
+
+func (r *x11Renderer) destroyWindow() error {
+	b := make([]byte, 8)
+	b[0] = xDestroyWindow
+	r.bo.PutUint16(b[2:], 2)
+	r.bo.PutUint32(b[4:], r.win)
+	_, err := r.conn.Write(b)
+	return err
+}
+
+func (r *x11Renderer) freeGC() error {
+	b := make([]byte, 8)
+	b[0] = xFreeGC
+	r.bo.PutUint16(b[2:], 2)
+	r.bo.PutUint32(b[4:], r.gc)
+	_, err := r.conn.Write(b)
+	return err
+}
+
+// newX11 connects to $DISPLAY and creates a window. It returns an error when
+// DISPLAY is unset or the X server refuses the connection, so callers can
+// fall back to the next backend.
+func newX11() (core.Renderer, error) {
+	display := os.Getenv("DISPLAY")
+	if display == "" {
+		return nil, errors.New("x11: DISPLAY is not set")
+	}
+	conn, err := dialDisplay(display)
+	if err != nil {
+		return nil, err
+	}
+	c := &x11Client{conn: conn, bo: binary.LittleEndian}
+	if err := c.handshake(display); err != nil {
+		conn.Close()
+		return nil, err
+	}
+
+	w, h := x11WindowSize()
+	if err := c.createWindow(w, h); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &x11Renderer{
+		baseRenderer: baseRenderer{fb: newFramebuffer(w, h)},
+		conn:         conn,
+		bo:           c.bo,
+		win:          c.win,
+		gc:           c.gc,
+		depth:        c.depth,
+		red:          c.red,
+		green:        c.green,
+		blue:         c.blue,
+		redShift:     shift(c.red),
+		greenShift:   shift(c.green),
+		blueShift:    shift(c.blue),
+	}, nil
+}
+
+func x11WindowSize() (int, int) {
+	if v := os.Getenv("ZENITH_X11_SIZE"); v != "" {
+		parts := strings.Split(v, "x")
+		if len(parts) == 2 {
+			w, e1 := strconv.Atoi(parts[0])
+			h, e2 := strconv.Atoi(parts[1])
+			if e1 == nil && e2 == nil && w > 0 && h > 0 {
+				return w, h
+			}
+		}
+	}
+	return 1280, 720
+}
+
+func shift(mask uint32) uint {
+	if mask == 0 {
+		return 0
+	}
+	n := uint(0)
+	for mask&1 == 0 {
+		mask >>= 1
+		n++
+	}
+	return n
+}
+
+// ---------------------------------------------------------------------------
+// Minimal X11 protocol client
+// ---------------------------------------------------------------------------
+
+type x11Client struct {
+	conn net.Conn
+	bo   binary.ByteOrder
+
+	root     uint32
+	idBase   uint32
+	idMask   uint32
+	nextID   uint32
+	boServer binary.ByteOrder
+	depth    uint8
+	visual   uint32
+	red      uint32
+	green    uint32
+	blue     uint32
+	win      uint32
+	gc       uint32
+}
+
+func dialDisplay(display string) (net.Conn, error) {
+	host, numStr, screen := parseDisplay(display)
+	n, err := strconv.Atoi(numStr)
+	if err != nil {
+		return nil, fmt.Errorf("x11: bad display %q: %w", display, err)
+	}
+	_ = screen // the first screen is sufficient
+
+	if host == "" || host == "unix" {
+		c, err := net.Dial("unix", fmt.Sprintf("/tmp/.X11-unix/X%d", n))
+		if err == nil {
+			return c, nil
+		}
+		host = "localhost"
+	}
+	// SSH X forwarding uses a TCP listener on 6000+display.
+	if c, err := net.Dial("tcp", net.JoinHostPort(host, strconv.Itoa(6000+n))); err == nil {
+		return c, nil
+	}
+	// Some setups forward over the unix socket on localhost.
+	return net.Dial("unix", fmt.Sprintf("/tmp/.X11-unix/X%d", n))
+}
+
+func parseDisplay(display string) (host, number, screen string) {
+	s := display
+	if i := strings.IndexByte(s, '/'); i >= 0 && strings.HasPrefix(s, "tcp/") {
+		s = s[4:]
+	}
+	colon := strings.LastIndexByte(s, ':')
+	if colon < 0 {
+		return "", s, "0"
+	}
+	host = s[:colon]
+	rest := s[colon+1:]
+	if dot := strings.IndexByte(rest, '.'); dot >= 0 {
+		return host, rest[:dot], rest[dot+1:]
+	}
+	return host, rest, "0"
+}
+
+func (c *x11Client) handshake(display string) error {
+	authName, authData := readXauth(display)
+	name := []byte(authName)
+	data := authData
+	req := make([]byte, 12+pad4(len(name))+pad4(len(data)))
+	req[0] = 'l'                               // little-endian client
+	binary.LittleEndian.PutUint16(req[2:], 11) // protocol major
+	binary.LittleEndian.PutUint16(req[4:], 0)  // protocol minor
+	binary.LittleEndian.PutUint16(req[6:], uint16(len(name)))
+	binary.LittleEndian.PutUint16(req[8:], uint16(len(data)))
+	copy(req[12:], name)
+	copy(req[12+pad4(len(name)):], data)
+	if _, err := c.conn.Write(req); err != nil {
+		return err
+	}
+
+	header := make([]byte, 8)
+	if _, err := readFull(c.conn, header); err != nil {
+		return fmt.Errorf("x11: handshake: %w", err)
+	}
+	if header[0] != 1 {
+		return fmt.Errorf("x11: connection refused by server (status %d)", header[0])
+	}
+	// The reply header uses the byte order requested by the client.
+	length := int(binary.LittleEndian.Uint16(header[6:])) * 4
+	setup := make([]byte, length)
+	if _, err := readFull(c.conn, setup); err != nil {
+		return err
+	}
+	if len(setup) < 32 {
+		return errors.New("x11: short setup reply")
+	}
+	c.bo = binary.LittleEndian
+	if setup[22] == 1 {
+		c.bo = binary.BigEndian
+	}
+	c.boServer = c.bo
+	c.idBase = c.bo.Uint32(setup[4:])
+	c.idMask = c.bo.Uint32(setup[8:])
+	c.nextID = 1
+	vendorLen := int(c.bo.Uint16(setup[16:]))
+	formats := int(setup[21])
+	screens := int(setup[20])
+
+	off := 32 + pad4(vendorLen)
+	for i := 0; i < formats; i++ {
+		if off+8 > len(setup) {
+			return errors.New("x11: truncated format list")
+		}
+		off += 8
+	}
+	if screens < 1 || off > len(setup) {
+		return errors.New("x11: no screens")
+	}
+	root := c.bo.Uint32(setup[off:])
+	rootVisual := c.bo.Uint32(setup[off+32:])
+	c.root = root
+	numDepths := int(setup[off+39])
+	off += 40
+	for i := 0; i < numDepths; i++ {
+		if off+8 > len(setup) {
+			return errors.New("x11: truncated depth list")
+		}
+		depth := setup[off]
+		numVisuals := int(c.bo.Uint16(setup[off+2:]))
+		off += 8
+		for j := 0; j < numVisuals; j++ {
+			if off+24 > len(setup) {
+				return errors.New("x11: truncated visual list")
+			}
+			vid := c.bo.Uint32(setup[off:])
+			class := setup[off+4]
+			rd := c.bo.Uint32(setup[off+8:])
+			gd := c.bo.Uint32(setup[off+12:])
+			bd := c.bo.Uint32(setup[off+16:])
+			if vid == rootVisual && class == 4 { // TrueColor
+				c.depth, c.visual, c.red, c.green, c.blue = depth, vid, rd, gd, bd
+			}
+			off += 24
+		}
+	}
+	if c.visual == 0 || (c.depth != 24 && c.depth != 32) {
+		return errors.New("x11: no 24/32-bit TrueColor root visual")
+	}
+	return nil
+}
+
+func (c *x11Client) newID() uint32 {
+	id := c.idBase | (c.nextID & c.idMask)
+	c.nextID++
+	return id
+}
+
+func (c *x11Client) createWindow(w, h int) error {
+	c.win = c.newID()
+	c.gc = c.newID()
+
+	b := make([]byte, 40)
+	b[0] = xCreateWindow
+	c.bo.PutUint16(b[2:], 10)
+	c.bo.PutUint32(b[4:], c.win)
+	c.bo.PutUint32(b[8:], c.root)
+	c.bo.PutUint16(b[12:], 0) // x
+	c.bo.PutUint16(b[14:], 0) // y
+	c.bo.PutUint16(b[16:], uint16(w))
+	c.bo.PutUint16(b[18:], uint16(h))
+	c.bo.PutUint16(b[20:], 0) // border width
+	c.bo.PutUint16(b[22:], 1) // InputOutput
+	c.bo.PutUint32(b[24:], c.visual)
+	c.bo.PutUint32(b[28:], cwBackPixel|cwEventMask)
+	c.bo.PutUint32(b[32:], 0) // black background
+	c.bo.PutUint32(b[36:], exposureMask)
+	mapb := make([]byte, 8)
+	mapb[0] = xMapWindow
+	c.bo.PutUint16(mapb[2:], 2)
+	c.bo.PutUint32(mapb[4:], c.win)
+
+	gcb := make([]byte, 16)
+	gcb[0] = xCreateGC
+	c.bo.PutUint16(gcb[2:], 4)
+	c.bo.PutUint32(gcb[4:], c.gc)
+	c.bo.PutUint32(gcb[8:], c.win)
+	c.bo.PutUint32(gcb[12:], 0) // value mask
+
+	if _, err := c.conn.Write(b); err != nil {
+		return err
+	}
+	if _, err := c.conn.Write(gcb); err != nil {
+		return err
+	}
+	_, err := c.conn.Write(mapb)
+	return err
+}
+
+func pad4(n int) int { return (n + 3) &^ 3 }
+
+func readFull(conn net.Conn, b []byte) (int, error) {
+	total := 0
+	for total < len(b) {
+		n, err := conn.Read(b[total:])
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
+	return total, nil
+}
+
+// readXauth looks up the MIT-MAGIC-COOKIE-1 entry matching the display.
+func readXauth(display string) (string, []byte) {
+	path := os.Getenv("XAUTHORITY")
+	if path == "" {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", nil
+		}
+		path = filepath.Join(home, ".Xauthority")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", nil
+	}
+	host, num, _ := parseDisplay(display)
+	family := uint16(256) // FamilyLocal
+	addr := []byte("")
+	if host != "" && host != "unix" && host != "localhost" {
+		family, addr = 0, []byte(host) // FamilyInternet
+	}
+	wantNumber := []byte(num)
+	for len(data) >= 12 {
+		fn := binary.BigEndian.Uint16(data[0:])
+		al := int(binary.BigEndian.Uint16(data[2:]))
+		nl := int(binary.BigEndian.Uint16(data[4:]))
+		xl := int(binary.BigEndian.Uint16(data[6:]))
+		dl := int(binary.BigEndian.Uint16(data[8:]))
+		size := 12 + al + nl + xl + dl
+		if size > len(data) {
+			break
+		}
+		address := data[12 : 12+al]
+		number := data[12+al : 12+al+nl]
+		name := data[12+al+nl : 12+al+nl+xl]
+		cookie := data[12+al+nl+xl : size]
+		if fn == family && string(address) == string(addr) && string(number) == string(wantNumber) && string(name) == "MIT-MAGIC-COOKIE-1" {
+			return string(name), cookie
+		}
+		data = data[size:]
+	}
+	return "", nil
+}
