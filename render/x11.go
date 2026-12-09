@@ -2,10 +2,12 @@ package render
 
 import (
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -181,6 +183,8 @@ func newX11() (core.Renderer, error) {
 	if lastErr == nil {
 		lastErr = errors.New("x11: no authentication candidates")
 	}
+	fmt.Fprintf(os.Stderr, "gone-desktop: x11 auth failed: display=%s xauthority=%s candidates=%d: %v\n",
+		display, os.Getenv("XAUTHORITY"), len(auth), lastErr)
 	return nil, lastErr
 }
 
@@ -493,16 +497,48 @@ func readXauth(display string) []xauthEntry {
 	}
 	for _, p := range preferred {
 		for _, r := range records {
-			if r.family == p.family && r.addr == p.addr && r.number == num && r.name == "MIT-MAGIC-COOKIE-1" {
+			if r.family == p.family && r.addr == p.addr && strings.HasPrefix(r.number, num) && r.name == "MIT-MAGIC-COOKIE-1" {
 				add(r)
 			}
 		}
 	}
 	// Any remaining cookie with the right display number is still worth a try.
 	for _, r := range records {
-		if r.number == num && r.name == "MIT-MAGIC-COOKIE-1" {
+		if strings.HasPrefix(r.number, num) && r.name == "MIT-MAGIC-COOKIE-1" {
 			add(r)
 		}
 	}
+	if len(out) == 0 {
+		// Some SSH setups keep the cookie only in the xauth database.
+		if cookieEntries := xauthListCookies(num); len(cookieEntries) > 0 {
+			out = append(out, cookieEntries...)
+		}
+	}
 	return out
+}
+
+// xauthListCookies asks the xauth tool for cookies, which handles display and
+// family forms the raw file parser may not recognise.
+func xauthListCookies(num string) []xauthEntry {
+	out, err := exec.Command("xauth", "list").Output()
+	if err != nil {
+		return nil
+	}
+	var entries []xauthEntry
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 3 || fields[1] != "MIT-MAGIC-COOKIE-1" {
+			continue
+		}
+		// Match the display number in names like "host:10.0" or "host/unix:10".
+		if !strings.Contains(fields[0], ":"+num) {
+			continue
+		}
+		cookie, err := hex.DecodeString(fields[2])
+		if err != nil {
+			continue
+		}
+		entries = append(entries, xauthEntry{name: "MIT-MAGIC-COOKIE-1", data: cookie})
+	}
+	return entries
 }
