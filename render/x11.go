@@ -147,38 +147,42 @@ func newX11() (core.Renderer, error) {
 	auth := readXauth(display)
 	auth = append(auth, xauthEntry{}) // last resort: no authentication
 	var lastErr error
-	for _, entry := range auth {
-		conn, err := dialDisplay(display)
-		if err != nil {
-			lastErr = err
-			continue
+	// SSH forwarding often installs the cookie only for the local (unix)
+	// family. Try TCP first, then the unix socket with the same cookies.
+	for _, unix := range []bool{false, true} {
+		for _, entry := range auth {
+			conn, err := dialDisplay(display, unix)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			c := &x11Client{conn: conn, bo: binary.LittleEndian}
+			if err := c.handshake(entry.name, entry.data); err != nil {
+				_ = conn.Close()
+				lastErr = err
+				continue
+			}
+			w, h := x11WindowSize()
+			if err := c.createWindow(w, h); err != nil {
+				_ = conn.Close()
+				lastErr = err
+				continue
+			}
+			return &x11Renderer{
+				baseRenderer: baseRenderer{fb: newFramebuffer(w, h)},
+				conn:         conn,
+				bo:           c.bo,
+				win:          c.win,
+				gc:           c.gc,
+				depth:        c.depth,
+				red:          c.red,
+				green:        c.green,
+				blue:         c.blue,
+				redShift:     shift(c.red),
+				greenShift:   shift(c.green),
+				blueShift:    shift(c.blue),
+			}, nil
 		}
-		c := &x11Client{conn: conn, bo: binary.LittleEndian}
-		if err := c.handshake(entry.name, entry.data); err != nil {
-			_ = conn.Close()
-			lastErr = err
-			continue
-		}
-		w, h := x11WindowSize()
-		if err := c.createWindow(w, h); err != nil {
-			_ = conn.Close()
-			lastErr = err
-			continue
-		}
-		return &x11Renderer{
-			baseRenderer: baseRenderer{fb: newFramebuffer(w, h)},
-			conn:         conn,
-			bo:           c.bo,
-			win:          c.win,
-			gc:           c.gc,
-			depth:        c.depth,
-			red:          c.red,
-			green:        c.green,
-			blue:         c.blue,
-			redShift:     shift(c.red),
-			greenShift:   shift(c.green),
-			blueShift:    shift(c.blue),
-		}, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("x11: no authentication candidates")
@@ -236,7 +240,7 @@ type x11Client struct {
 	gc       uint32
 }
 
-func dialDisplay(display string) (net.Conn, error) {
+func dialDisplay(display string, forceUnix bool) (net.Conn, error) {
 	host, numStr, screen := parseDisplay(display)
 	n, err := strconv.Atoi(numStr)
 	if err != nil {
@@ -244,7 +248,7 @@ func dialDisplay(display string) (net.Conn, error) {
 	}
 	_ = screen // the first screen is sufficient
 
-	if host == "" || host == "unix" {
+	if forceUnix || host == "" || host == "unix" {
 		c, err := net.Dial("unix", fmt.Sprintf("/tmp/.X11-unix/X%d", n))
 		if err == nil {
 			return c, nil
