@@ -98,6 +98,33 @@ type Compositor struct {
 	hub      *eventHub
 }
 
+// mergeEvents combines two input streams into one for the event hub.
+func mergeEvents(a, b <-chan core.Event, done <-chan struct{}) <-chan core.Event {
+	out := make(chan core.Event, 256)
+	go func() {
+		for a != nil || b != nil {
+			select {
+			case e, ok := <-a:
+				if !ok {
+					a = nil
+					continue
+				}
+				out <- e
+			case e, ok := <-b:
+				if !ok {
+					b = nil
+					continue
+				}
+				out <- e
+			case <-done:
+				return
+			}
+		}
+		close(out)
+	}()
+	return out
+}
+
 // New creates a compositor. It does not start serving until Start is called.
 func New(opts Options) (*Compositor, error) {
 	r, err := render.New(opts.PreferGPU)
@@ -114,7 +141,15 @@ func New(opts Options) (*Compositor, error) {
 	// size which may differ or be absent.
 	sz := r.Screen()
 	im.SetScreenSize(sz.W, sz.H)
-	hub := newEventHub(im.Events())
+	inputs := im.Events()
+	done := make(chan struct{})
+	// The X11 renderer is also an input source: pointer and key events from
+	// the forwarded X server must reach the compositor just like evdev ones.
+	if xr, ok := r.(interface{ Events() <-chan core.Event }); ok {
+		inputs = mergeEvents(inputs, xr.Events(), done)
+	}
+	hub := newEventHub(inputs)
+	hub.done = done
 	go hub.run()
 
 	srv, err := wayland.New(r, hub.subscribe(), opts.Socket)

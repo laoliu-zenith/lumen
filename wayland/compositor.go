@@ -82,17 +82,46 @@ func newCompositor(s *Server, r core.Renderer) *compositor {
 	return c
 }
 
-// makeCursor builds a small arrow cursor in memory so no external asset is
-// needed. The hotspot is the tip at (0,0).
+// makeCursor rasterises a conventional arrow pointer with a black outline and
+// white fill. The hotspot is the tip at (0,0).
 func makeCursor() *core.Buffer {
-	b := core.NewBuffer(14, 20, core.FormatARGB8888)
-	for y := 0; y < 18; y++ {
-		b.SetPixel(y, y, core.White)
-		b.SetPixel(y+1, y, core.Black)
+	const w, h = 16, 22
+	pts := []core.Point{
+		{X: 0, Y: 0}, {X: 14, Y: 9}, {X: 8, Y: 11},
+		{X: 11, Y: 18}, {X: 8, Y: 19}, {X: 5, Y: 13},
+		{X: 0, Y: 17},
 	}
-	for y := 11; y < 19; y++ {
-		for x := 0; x < 8; x++ {
-			b.SetPixel(x, y, core.Black)
+	inside := func(px, py int) bool {
+		hit := false
+		for i, j := 0, len(pts)-1; i < len(pts); j, i = i, i+1 {
+			a, b := pts[i], pts[j]
+			if (a.Y > py) != (b.Y > py) &&
+				float64(px) < float64(b.X-a.X)*float64(py-a.Y)/float64(b.Y-a.Y)+float64(a.X) {
+				hit = !hit
+			}
+		}
+		return hit
+	}
+	grid := make([][]bool, h)
+	for y := 0; y < h; y++ {
+		grid[y] = make([]bool, w)
+		for x := 0; x < w; x++ {
+			grid[y][x] = inside(x, y)
+		}
+	}
+	b := core.NewBuffer(w, h, core.FormatARGB8888)
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if !grid[y][x] {
+				continue
+			}
+			interior := y > 0 && y < h-1 && x > 0 && x < w-1 &&
+				grid[y-1][x] && grid[y+1][x] && grid[y][x-1] && grid[y][x+1]
+			if interior {
+				b.SetPixel(x, y, core.White)
+			} else {
+				b.SetPixel(x, y, core.Black)
+			}
 		}
 	}
 	return b

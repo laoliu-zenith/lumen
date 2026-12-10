@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"lumen/core"
 )
@@ -31,6 +32,7 @@ type x11Renderer struct {
 	redShift, greenShift, blueShift uint
 	closed                          bool
 	mu                              sync.Mutex
+	events                          chan core.Event
 }
 
 var _ core.Renderer = (*x11Renderer)(nil)
@@ -48,11 +50,127 @@ const (
 	exposureMask = 1 << 15
 
 	imageFormatZPixmap = 2
+
+	eventKeyPress      = 1 << 0
+	eventKeyRelease    = 1 << 1
+	eventButtonPress   = 1 << 2
+	eventButtonRel     = 1 << 3
+	eventPointerMotion = 1 << 6
 )
 
 func (r *x11Renderer) Name() string            { return "x11" }
 func (r *x11Renderer) GPU() bool               { return false }
 func (r *x11Renderer) Begin([]core.Rect) error { return nil }
+
+// Events exposes input events received from the X server. The compositor
+// merges this stream with evdev input when the renderer supports it.
+func (r *x11Renderer) Events() <-chan core.Event { return r.events }
+
+// readEvents translates X11 events into core events. X keycodes are evdev
+// keycodes plus 8; window-relative coordinates already match our output.
+func (r *x11Renderer) readEvents() {
+	var buf [32]byte
+	timeNS := func(b []byte) uint64 { return uint64(binary.LittleEndian.Uint32(b[4:])) * uint64(time.Millisecond) }
+	mods := func(state uint16) uint32 {
+		var m uint32
+		if state&1 != 0 {
+			m |= core.ModShift
+		}
+		if state&4 != 0 {
+			m |= core.ModControl
+		}
+		if state&8 != 0 {
+			m |= core.ModAlt
+		}
+		if state&64 != 0 {
+			m |= core.ModSuper
+		}
+		return m
+	}
+	for {
+		if _, err := readFull(r.conn, buf[:]); err != nil {
+			return
+		}
+		x := int(int16(binary.LittleEndian.Uint16(buf[20:22])))
+		y := int(int16(binary.LittleEndian.Uint16(buf[22:24])))
+		switch buf[0] {
+		case 6: // MotionNotify
+			select {
+			case r.events <- core.Event{Kind: core.EventPointerMotion, TimeNS: timeNS(buf[:]), Pointer: core.PointerEvent{X: x, Y: y}}:
+			default:
+			}
+		case 4, 5: // ButtonPress, ButtonRelease
+			btn := buf[1]
+			p := core.PointerEvent{X: x, Y: y}
+			if btn == 4 || btn == 5 {
+				steps := 1
+				if btn == 5 {
+					steps = -1
+				}
+				p.AxisSteps, p.AxisY = steps, float64(steps)
+				select {
+				case r.events <- core.Event{Kind: core.EventPointerScroll, TimeNS: timeNS(buf[:]), Pointer: p}:
+				default:
+				}
+				continue
+			}
+			const btnLeft, btnMiddle, btnRight = 0x110, 0x111, 0x112
+			switch btn {
+			case 1:
+				p.Button = btnLeft
+			case 2:
+				p.Button = btnMiddle
+			case 3:
+				p.Button = btnRight
+			default:
+				p.Button = uint32(btn) + 0x100
+			}
+			p.State = core.KeyReleased
+			if buf[0] == 4 {
+				p.State = core.KeyPressed
+			}
+			select {
+			case r.events <- core.Event{Kind: core.EventPointerButton, TimeNS: timeNS(buf[:]), Pointer: p}:
+			default:
+			}
+		case 2, 3: // KeyPress, KeyRelease
+			code := uint32(buf[1])
+			if code < 8 {
+				continue
+			}
+			code -= 8
+			k := core.KeyEvent{Code: code, Key: xKeySym(code), State: core.KeyReleased, Mods: mods(binary.LittleEndian.Uint16(buf[28:30]))}
+			if buf[0] == 2 {
+				k.State = core.KeyPressed
+			}
+			select {
+			case r.events <- core.Event{Kind: core.EventKey, TimeNS: timeNS(buf[:]), Key: k}:
+			default:
+			}
+		}
+	}
+}
+
+// xKeySym maps the most common evdev keycodes to printable keys so shell
+// keybindings (Super+q, Alt+F2, ...) also work with X11-sourced input.
+func xKeySym(code uint32) uint32 {
+	switch {
+	case code >= 30 && code <= 44:
+		return 'a' + (code - 30)
+	case code >= 2 && code <= 10:
+		return '1' + (code - 2)
+	case code == 11:
+		return '0'
+	case code == 57:
+		return ' '
+	case code == 28:
+		return '\n'
+	case code == 1:
+		return 0xff1b
+	default:
+		return code
+	}
+}
 
 func (r *x11Renderer) End() error {
 	r.mu.Lock()
@@ -168,7 +286,7 @@ func newX11() (core.Renderer, error) {
 				lastErr = err
 				continue
 			}
-			return &x11Renderer{
+			xr := &x11Renderer{
 				baseRenderer: baseRenderer{fb: newFramebuffer(w, h)},
 				conn:         conn,
 				bo:           c.bo,
@@ -181,7 +299,10 @@ func newX11() (core.Renderer, error) {
 				redShift:     shift(c.red),
 				greenShift:   shift(c.green),
 				blueShift:    shift(c.blue),
-			}, nil
+				events:       make(chan core.Event, 128),
+			}
+			go xr.readEvents()
+			return xr, nil
 		}
 	}
 	if lastErr == nil {
@@ -390,7 +511,7 @@ func (c *x11Client) createWindow(w, h int) error {
 	c.bo.PutUint32(b[24:], c.visual)
 	c.bo.PutUint32(b[28:], cwBackPixel|cwEventMask)
 	c.bo.PutUint32(b[32:], 0) // black background
-	c.bo.PutUint32(b[36:], exposureMask)
+	c.bo.PutUint32(b[36:], exposureMask|eventKeyPress|eventKeyRelease|eventButtonPress|eventButtonRel|eventPointerMotion)
 	mapb := make([]byte, 8)
 	mapb[0] = xMapWindow
 	c.bo.PutUint16(mapb[2:], 2)
