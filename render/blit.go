@@ -42,22 +42,28 @@ func (f *framebuffer) fillRect(r core.Rect, c core.Color) {
 	if r.IsEmpty() {
 		return
 	}
-	for y := r.Y; y < r.Bottom(); y++ {
-		off := y*f.stride + r.X*4
-		row := f.data[off : off+r.W*4]
-		if c.A == 255 {
+	if c.A == 255 {
+		// Pure memcpy-style work: goroutine overhead outweighs any gain.
+		for y := r.Y; y < r.Bottom(); y++ {
+			off := y*f.stride + r.X*4
+			row := f.data[off : off+r.W*4]
 			row[0], row[1], row[2], row[3] = c.B, c.G, c.R, 255
 			for n := 4; n < len(row); n *= 2 {
 				copy(row[n:], row[:n])
 			}
-			continue
 		}
+		return
+	}
+	parallelRows(r.H, 128, func(y int) {
+		rowY := r.Y + y
+		off := rowY*f.stride + r.X*4
+		row := f.data[off : off+r.W*4]
 		for i := 0; i < len(row); i += 4 {
 			dst := colorAt(row[i:])
 			out := core.Blend(dst, c)
 			row[i], row[i+1], row[i+2], row[i+3] = out.B, out.G, out.R, out.A
 		}
-	}
+	})
 }
 
 // strokeRect draws the four edges of r with the requested thickness.
@@ -102,24 +108,26 @@ func (f *framebuffer) drawBuffer(dst core.Rect, src *core.Buffer, alpha uint8) {
 	// Fully opaque XRGB8888 sources with no global alpha are a pure copy.
 	if alpha == 255 && src.Format == core.FormatXRGB8888 {
 		n := (x1 - x0) * 4
-		for y := y0; y < y1; y++ {
-			soff := (sy0+y-y0)*src.Stride + sx0*4
-			doff := y*f.stride + x0*4
+		parallelRows(y1-y0, 128, func(y int) {
+			rowY := y0 + y
+			soff := (sy0+y)*src.Stride + sx0*4
+			doff := rowY*f.stride + x0*4
 			if soff+n > len(src.Data) || doff+n > len(f.data) {
-				continue
+				return
 			}
 			copy(f.data[doff:doff+n], src.Data[soff:soff+n])
 			for x := doff + 3; x < doff+n; x += 4 {
 				f.data[x] = 255
 			}
-		}
+		})
 		return
 	}
 
-	for y := y0; y < y1; y++ {
-		sx, sy := sx0, sy0+y-y0
-		doff := y*f.stride + x0*4
-		soff := sy*src.Stride + sx*4
+	parallelRows(y1-y0, 128, func(y int) {
+		rowY := y0 + y
+		sy := sy0 + y
+		doff := rowY*f.stride + x0*4
+		soff := sy*src.Stride + sx0*4
 		for x := x0; x < x1; x++ {
 			if soff+4 > len(src.Data) || doff+4 > len(f.data) {
 				break
@@ -134,7 +142,7 @@ func (f *framebuffer) drawBuffer(dst core.Rect, src *core.Buffer, alpha uint8) {
 			soff += 4
 			doff += 4
 		}
-	}
+	})
 }
 
 // drawBufferRounded composites src like drawBuffer but skips pixels outside
@@ -165,15 +173,16 @@ func (f *framebuffer) drawBufferRounded(dst core.Rect, src *core.Buffer, radius 
 	}
 	sx0, sy0 := x0-dst.X, y0-dst.Y
 
-	for y := y0; y < y1; y++ {
-		sx, sy := sx0, sy0+y-y0
-		doff := y*f.stride + x0*4
-		soff := sy*src.Stride + sx*4
+	parallelRows(y1-y0, 128, func(y int) {
+		rowY := y0 + y
+		sy := sy0 + y
+		doff := rowY*f.stride + x0*4
+		soff := sy*src.Stride + sx0*4
 		for x := x0; x < x1; x++ {
 			if soff+4 > len(src.Data) || doff+4 > len(f.data) {
 				break
 			}
-			if !insideRounded(x-dst.X, y-dst.Y, dst.W, dst.H, radius) {
+			if !insideRounded(x-dst.X, rowY-dst.Y, dst.W, dst.H, radius) {
 				soff += 4
 				doff += 4
 				continue
@@ -188,7 +197,7 @@ func (f *framebuffer) drawBufferRounded(dst core.Rect, src *core.Buffer, radius 
 			soff += 4
 			doff += 4
 		}
-	}
+	})
 }
 
 // insideRounded reports whether pixel (x,y) of a w-by-h rectangle survives a

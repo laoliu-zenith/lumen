@@ -181,7 +181,7 @@ func (r *x11Renderer) End() error {
 	w, h := r.fb.width, r.fb.height
 	rowBytes := w * 4
 	data := make([]byte, rowBytes*h)
-	for y := 0; y < h; y++ {
+	parallelRows(h, 64, func(y int) {
 		src := r.fb.data[y*r.fb.stride:]
 		dst := data[y*rowBytes:]
 		for x := 0; x < w; x++ {
@@ -189,7 +189,7 @@ func (r *x11Renderer) End() error {
 			v := uint32(c.R)<<r.redShift | uint32(c.G)<<r.greenShift | uint32(c.B)<<r.blueShift
 			r.bo.PutUint32(dst[x*4:], v)
 		}
-	}
+	})
 
 	// X11 request lengths are CARD16 (in 4-byte words), so a full frame
 	// cannot be sent in one PutImage. Split it into row batches.
